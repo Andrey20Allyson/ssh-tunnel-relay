@@ -42,7 +42,9 @@ namespace SshTunnel
             foreach (char c in s ?? "")
             {
                 if (c == '"' || c == '\\') { sb.Append('\\').Append(c); }
-                else if (c < 0x20) { sb.Append(' '); }
+                else if (c == '\n') { sb.Append("\\n"); }
+                else if (c == '\r') { sb.Append("\\r"); }
+                else if (c < 0x20) { sb.Append("\\u").Append(((int)c).ToString("x4")); }
                 else { sb.Append(c); }
             }
             return sb.Append('"').ToString();
@@ -149,15 +151,20 @@ namespace SshTunnel
 
         // ------------------------------------------------------------ SERVE (computador acessado)
 
-        public static Task Serve(string wsUrl, string id, string secret, string targetHost, int targetPort)
+        // user/key (opcionais): usuario do Windows e chave privada temporaria que o relay
+        // entrega para quem conecta (role "info"), para o ssh entrar sem pedir senha.
+        public static Task Serve(string wsUrl, string id, string secret, string targetHost, int targetPort,
+                                 string user, string key)
         {
             cts = new CancellationTokenSource();
+            string hello = "{\"role\":\"serve\",\"id\":" + J(id) + ",\"secret\":" + J(secret) +
+                           ",\"user\":" + J(user) + ",\"key\":" + J(key) + "}";
             return Task.Run(async () =>
             {
                 while (!cts.IsCancellationRequested)
                 {
                     bool fatal = false;
-                    try { fatal = await ServeOnce(wsUrl, id, secret, targetHost, targetPort); }
+                    try { fatal = await ServeOnce(wsUrl, id, hello, targetHost, targetPort); }
                     catch (Exception e)
                     {
                         if (!cts.IsCancellationRequested) Log("falha na conexao com o relay: " + Msg(e));
@@ -170,10 +177,9 @@ namespace SshTunnel
         }
 
         // Retorna true se o erro for definitivo (ex.: secret errado) e nao vale a pena reconectar.
-        static async Task<bool> ServeOnce(string wsUrl, string id, string secret, string targetHost, int targetPort)
+        static async Task<bool> ServeOnce(string wsUrl, string id, string hello, string targetHost, int targetPort)
         {
-            ClientWebSocket ws = await Open(wsUrl,
-                "{\"role\":\"serve\",\"id\":" + J(id) + ",\"secret\":" + J(secret) + "}");
+            ClientWebSocket ws = await Open(wsUrl, hello);
             var gate = new SemaphoreSlim(1, 1);
             try
             {
@@ -232,6 +238,25 @@ namespace SshTunnel
         }
 
         // ------------------------------------------------------------ CONNECT (quem acessa)
+
+        // Pergunta ao relay o usuario e a chave de acesso publicados pelo serve.
+        // Retorna { usuario, chave } (vazios se o serve nao publicou); lanca excecao com a mensagem do relay.
+        public static string[] GetInfo(string wsUrl, string id, string secret)
+        {
+            return Task.Run(async () =>
+            {
+                ClientWebSocket ws = await Open(wsUrl,
+                    "{\"role\":\"info\",\"id\":" + J(id) + ",\"secret\":" + J(secret) + "}");
+                try
+                {
+                    string msg = await ReceiveText(ws);
+                    if (msg == null) throw new Exception("relay fechou a conexao");
+                    if (Field(msg, "type") != "info") throw new Exception(Field(msg, "message") ?? "resposta invalida do relay");
+                    return new string[] { Field(msg, "user") ?? "", Field(msg, "key") ?? "" };
+                }
+                finally { Close(ws); }
+            }).GetAwaiter().GetResult();
+        }
 
         public static Task Connect(string wsUrl, string id, string secret, int localPort)
         {

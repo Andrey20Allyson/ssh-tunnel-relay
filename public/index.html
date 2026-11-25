@@ -127,8 +127,8 @@
         <div class="err" id="e-id"></div>
       </div>
       <div>
-        <label for="f-user">Usuário do Windows nele</label>
-        <input id="f-user" placeholder="ex.: Acer" autocomplete="off" spellcheck="false">
+        <label for="f-user">Usuário do Windows nele (opcional)</label>
+        <input id="f-user" placeholder="automático" autocomplete="off" spellcheck="false">
         <div class="err" id="e-user"></div>
       </div>
       <div>
@@ -147,10 +147,14 @@
 
   <!-- passo 1 -->
   <section class="card">
-    <div class="card-title"><span class="step">1</span><h2>Preparar o computador que será acessado</h2></div>
-    <p>Precisa ser feito <strong>uma vez só</strong>: instala e liga o servidor SSH do Windows. Abra o <strong>PowerShell como Administrador</strong> e cole:</p>
-    <div class="cmd"><div class="code" data-cmd="install"></div></div>
-    <p class="hint">Para testar: <code class="inline">ssh SEU_USUARIO@localhost</code> nesse mesmo computador.</p>
+    <div class="card-title"><span class="step">1</span><h2>Servidor SSH (automático)</h2></div>
+    <p>Não precisa fazer nada: o comando do passo 2 instala e liga o servidor SSH do Windows se preciso, e libera uma <strong>chave de acesso temporária</strong>, então quem conecta entra sem senha. O Windows pede permissão de administrador uma vez. Quando o comando termina, a chave é removida e o SSH é desligado (se estava desligado antes).</p>
+    <details>
+      <summary>Prefiro deixar o SSH instalado e sempre ligado</summary>
+      <p>Abra o <strong>PowerShell como Administrador</strong> e cole:</p>
+      <div class="cmd"><div class="code" data-cmd="install"></div></div>
+      <p class="hint">Para testar: <code class="inline">ssh SEU_USUARIO@localhost</code> nesse mesmo computador.</p>
+    </details>
   </section>
 
   <!-- passo 2 -->
@@ -169,7 +173,7 @@
   <!-- passo 3 -->
   <section class="card">
     <div class="card-title"><span class="step">3</span><h2>Conectar: no computador que vai acessar</h2></div>
-    <p>Abre o <code class="inline">ssh</code> direto no computador <strong data-bind="id"></strong><span data-bind-user-text></span>.</p>
+    <p>Abre o <code class="inline">ssh</code> direto no computador <strong data-bind="id"></strong><span data-bind-user-text></span>. O usuário e a chave de acesso vêm do próprio computador acessado, sem senha. A chave fica salva em <code class="inline">~/.ssh/ssh-tunnel-<span data-bind="id"></span></code>.</p>
     <div class="cmd" data-shell-only="ps cmd"><div class="cmd-label">Secret (opcional: senão o script pergunta)</div><div class="code" data-cmd="secret"></div></div>
     <div class="cmd" data-shell-only="ps cmd"><div class="cmd-label">Comando</div><div class="code" data-cmd="connect"></div></div>
     <div data-shell-only="file">
@@ -198,7 +202,7 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
       <summary>Problemas comuns</summary>
       <ul>
         <li><strong>“nenhum computador online com id …”</strong>: o passo 2 não está rodando nesse computador, ou o id está diferente.</li>
-        <li><strong>“serviço local 127.0.0.1:22 indisponível”</strong>: o servidor SSH não está instalado/ligado no computador acessado (passo 1).</li>
+        <li><strong>“serviço local 127.0.0.1:22 indisponível”</strong>: o servidor SSH não está ligado no computador acessado: o pedido de administrador do passo 2 foi recusado, ou a instalação falhou (veja os avisos na janela do passo 2).</li>
         <li><strong>“secret inválido”</strong>: o secret não confere com o <code class="inline">TUNNEL_SECRET</code> do relay.</li>
         <li><strong>“Acesso negado” no cmd</strong>: alguns antivírus bloqueiam <code class="inline">powershell -Command "irm … | iex"</code>. Use os comandos desta página (aba cmd), que usam outra forma.</li>
         <li><strong>Aviso de chave do host mudou</strong>: o computador com esse id foi trocado/reinstalado. Remova a entrada antiga com <code class="inline">ssh-keygen -R <span data-bind="id"></span></code>.</li>
@@ -207,8 +211,9 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
     <details>
       <summary>Segurança</summary>
       <ul>
-        <li>Quem tem o secret consegue <em>chegar</em> até a tela de login do SSH, mas ainda precisa da senha (ou chave) do Windows.</li>
-        <li>Recomendado: usar login por chave SSH e desativar a senha (<code class="inline">PasswordAuthentication no</code> em <code class="inline">C:\ProgramData\ssh\sshd_config</code>).</li>
+        <li><strong>Quem tem o secret entra no computador acessado</strong> sem senha enquanto o passo 2 estiver rodando, porque o relay entrega a chave de acesso temporária. Trate o secret como uma senha.</li>
+        <li>A chave só funciona pelo túnel (é aceita apenas vindo de 127.0.0.1) e deixa de valer quando o passo 2 termina. Cada execução gera uma chave nova.</li>
+        <li>Para exigir a senha do Windows, rode o passo 2 com <code class="inline">-NoKey</code>.</li>
         <li>Não coloque o secret na URL: ela fica registrada nos logs do proxy.</li>
       </ul>
     </details>
@@ -291,14 +296,16 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
         'Start-Service sshd',
         'Set-Service -Name sshd -StartupType Automatic',
       ].join('\n'),
-      sshManual: `ssh -o HostKeyAlias=${v.id} -p ${v.port} ${userOrPlaceholder}@127.0.0.1`,
-      scp: `scp -o HostKeyAlias=${v.id} -P ${v.port} arquivo.txt ${userOrPlaceholder}@127.0.0.1:Desktop/`,
+      sshManual: `ssh -o HostKeyAlias=${v.id} -i ~/.ssh/ssh-tunnel-${v.id} -p ${v.port} ${userOrPlaceholder}@127.0.0.1`,
+      scp: `scp -o HostKeyAlias=${v.id} -i ~/.ssh/ssh-tunnel-${v.id} -P ${v.port} arquivo.txt ${userOrPlaceholder}@127.0.0.1:Desktop/`,
       sshConfig: [
         `Host ${v.id}`,
         `    HostName 127.0.0.1`,
         `    Port ${v.port}`,
         `    User ${userOrPlaceholder}`,
         `    HostKeyAlias ${v.id}`,
+        `    IdentityFile ~/.ssh/ssh-tunnel-${v.id}`,
+        `    IdentitiesOnly yes`,
       ].join('\n'),
       serveFile: `${base}/serve.cmd${serveQ}`,
       connectFile: `${base}/connect.cmd${connectQ}`,
@@ -339,7 +346,7 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
       el.textContent = el.dataset.bind === 'base' ? base : v[el.dataset.bind];
     });
     document.querySelectorAll('[data-bind-user-text]').forEach((el) => {
-      el.textContent = v.user ? ` como ${v.user}` : ' (sem usuário, o script pergunta)';
+      el.textContent = v.user ? ` como ${v.user}` : '';
     });
     document.querySelectorAll('[data-shell-only]').forEach((el) => {
       el.hidden = !el.dataset.shellOnly.split(' ').includes(shell);

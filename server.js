@@ -8,8 +8,10 @@
  *
  * Cada WebSocket em /ws manda como PRIMEIRA mensagem um JSON dizendo quem ele e:
  *
- *   { "role": "serve",   "id": "casa", "secret": "..." }  -> computador que sera acessado (canal de controle)
+ *   { "role": "serve",   "id": "casa", "secret": "...",    -> computador que sera acessado (canal de controle)
+ *     "user": "...", "key": "..." }                         (opcionais: usuario e chave SSH temporaria para quem conecta)
  *   { "role": "connect", "id": "casa", "secret": "..." }  -> quem quer acessar o computador "casa"
+ *   { "role": "info",    "id": "casa", "secret": "..." }  -> pergunta usuario/chave publicados pelo serve
  *   { "role": "accept",  "session": "<id da sessao>" }     -> canal de dados aberto pelo "serve" para uma sessao
  *
  * Fluxo de uma conexao:
@@ -54,6 +56,8 @@ const checkSecret = (s) => typeof s === 'string' && crypto.timingSafeEqual(diges
 const ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const USER_RE = /^[A-Za-z0-9_.@\\ -]{1,64}$/;
 const HOST_RE = /^[A-Za-z0-9.:[\]-]{1,255}$/;
+const KEY_RE = /^-----BEGIN OPENSSH PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END OPENSSH PRIVATE KEY-----\r?\n?$/;
+const MAX_KEY_LENGTH = 8192;
 
 /** id -> WebSocket de controle do computador que esta servindo */
 const hosts = new Map();
@@ -104,8 +108,12 @@ function onServe(ws, msg) {
   if (old && old !== ws) {
     fail(old, 'outra conexao assumiu este id', { code: 4002 });
   }
+  ws.access = {
+    user: typeof msg.user === 'string' && USER_RE.test(msg.user) ? msg.user : '',
+    key: typeof msg.key === 'string' && msg.key.length <= MAX_KEY_LENGTH && KEY_RE.test(msg.key) ? msg.key : '',
+  };
   hosts.set(id, ws);
-  log(`[serve] '${id}' online (${ws.remote})`);
+  log(`[serve] '${id}' online (${ws.remote})${ws.access.key ? ' com chave de acesso' : ''}`);
   send(ws, { type: 'ready', id });
 
   ws.on('message', (data, isBinary) => {
@@ -149,6 +157,16 @@ function onConnect(ws, msg) {
 
   log(`[connect] ${ws.remote} -> '${msg.id}' (sessao ${sid.slice(0, 8)})`);
   send(hostWs, { type: 'open', session: sid });
+}
+
+function onInfo(ws, msg) {
+  if (!ID_RE.test(msg.id || '')) return fail(ws, 'id invalido', { fatal: true });
+  const hostWs = hosts.get(msg.id);
+  if (!hostWs) return fail(ws, `nenhum computador online com id '${msg.id}'`);
+  const { user = '', key = '' } = hostWs.access || {};
+  log(`[info] ${ws.remote} -> '${msg.id}'${key ? ' (chave entregue)' : ''}`);
+  send(ws, { type: 'info', id: msg.id, user, key });
+  ws.close(1000);
 }
 
 function onAccept(ws, msg) {
@@ -203,12 +221,14 @@ wss.on('connection', (ws, req) => {
     switch (msg.role) {
       case 'serve':
       case 'connect':
+      case 'info':
         if (!checkSecret(msg.secret)) {
           log(`[auth] secret invalido de ${ws.remote} (role=${msg.role})`);
           // pequeno atraso para dificultar forca bruta
           return setTimeout(() => fail(ws, 'secret invalido', { fatal: true, code: 4003 }), 1000);
         }
-        return msg.role === 'serve' ? onServe(ws, msg) : onConnect(ws, msg);
+        if (msg.role === 'serve') return onServe(ws, msg);
+        return msg.role === 'connect' ? onConnect(ws, msg) : onInfo(ws, msg);
       case 'accept':
         return onAccept(ws, msg);
       default:
@@ -294,19 +314,23 @@ function usage(base) {
                (ou abra ${base}/serve.cmd?id=casa no navegador e de dois cliques)
 
 == Computador que vai acessar (conectar) ==
-  PowerShell : ${ps('/connect.ps1?id=casa&user=SEU_USUARIO')}
-  cmd        : ${cmd('/connect.ps1?id=casa&user=SEU_USUARIO')}
-  arquivo    : curl -o tunnel-connect.cmd "${base}/connect.cmd?id=casa&user=SEU_USUARIO" && .\\tunnel-connect.cmd
+  PowerShell : ${ps('/connect.ps1?id=casa')}
+  cmd        : ${cmd('/connect.ps1?id=casa')}
+  arquivo    : curl -o tunnel-connect.cmd "${base}/connect.cmd?id=casa" && .\\tunnel-connect.cmd
 
 Os dois pedem o secret na tela, ou leem a variavel TUNNEL_SECRET:
   PowerShell : $env:TUNNEL_SECRET = '...'
   cmd        : set "TUNNEL_SECRET=..."
 
-Parametros na URL: id, user, port (porta local do connect, padrao 2222).
+Enquanto o serve roda, ele liga o sshd e libera uma chave de acesso temporaria: o connect
+pega o usuario e a chave pelo relay e o ssh entra sem senha. Quem tem o secret entra no
+computador. Use -NoKey no serve para exigir a senha do Windows.
+
+Parametros na URL: id, user (opcional), port (porta local do connect, padrao 2222).
 
 Com parametros do PowerShell:
-  & ([scriptblock]::Create((irm ${base}/serve.ps1))) -Id casa -TargetPort 22
-  & ([scriptblock]::Create((irm ${base}/connect.ps1))) -Id casa -User SEU_USUARIO -LocalPort 2222 [-NoSsh]
+  & ([scriptblock]::Create((irm ${base}/serve.ps1))) -Id casa -TargetPort 22 [-NoKey]
+  & ([scriptblock]::Create((irm ${base}/connect.ps1))) -Id casa [-User NOME] -LocalPort 2222 [-NoSsh]
 
 Saude: ${base}/health
 `;
