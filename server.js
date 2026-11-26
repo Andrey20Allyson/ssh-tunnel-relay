@@ -9,9 +9,9 @@
  * Cada WebSocket em /ws manda como PRIMEIRA mensagem um JSON dizendo quem ele e:
  *
  *   { "role": "serve",   "id": "casa", "secret": "...",    -> computador que sera acessado (canal de controle)
- *     "user": "...", "key": "..." }                         (opcionais: usuario e chave SSH temporaria para quem conecta)
+ *     "user": "...", "key": "...", "hostkeys": "..." }      (opcionais: usuario, chave SSH temporaria e chaves do host para quem conecta)
  *   { "role": "connect", "id": "casa", "secret": "..." }  -> quem quer acessar o computador "casa"
- *   { "role": "info",    "id": "casa", "secret": "..." }  -> pergunta usuario/chave publicados pelo serve
+ *   { "role": "info",    "id": "casa", "secret": "..." }  -> pergunta usuario/chave/chaves do host publicados pelo serve
  *   { "role": "accept",  "session": "<id da sessao>" }     -> canal de dados aberto pelo "serve" para uma sessao
  *
  * Fluxo de uma conexao:
@@ -41,6 +41,7 @@ if (!SECRET) {
 
 const readScript = (f) => fs.readFileSync(path.join(__dirname, 'scripts', f), 'utf8');
 const TUNNEL_CS = readScript('Tunnel.cs');
+const SSHD_CS = readScript('SshServer.cs');
 const HOME_HTML = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
 const TEMPLATES = {
   '/serve.ps1': readScript('serve.ps1'),
@@ -58,6 +59,15 @@ const USER_RE = /^[A-Za-z0-9_.@\\ -]{1,64}$/;
 const HOST_RE = /^[A-Za-z0-9.:[\]-]{1,255}$/;
 const KEY_RE = /^-----BEGIN OPENSSH PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END OPENSSH PRIVATE KEY-----\r?\n?$/;
 const MAX_KEY_LENGTH = 8192;
+/** chaves publicas do host, uma por linha: "tipo base64" (formato do known_hosts, sem o nome do host) */
+const HOSTKEY_LINE_RE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,2}$/;
+const MAX_HOSTKEYS_LENGTH = 8192;
+
+function validHostKeys(s) {
+  if (typeof s !== 'string' || !s || s.length > MAX_HOSTKEYS_LENGTH) return '';
+  const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && lines.length <= 8 && lines.every((l) => HOSTKEY_LINE_RE.test(l)) ? lines.join('\n') : '';
+}
 
 /** id -> WebSocket de controle do computador que esta servindo */
 const hosts = new Map();
@@ -111,6 +121,7 @@ function onServe(ws, msg) {
   ws.access = {
     user: typeof msg.user === 'string' && USER_RE.test(msg.user) ? msg.user : '',
     key: typeof msg.key === 'string' && msg.key.length <= MAX_KEY_LENGTH && KEY_RE.test(msg.key) ? msg.key : '',
+    hostkeys: validHostKeys(msg.hostkeys),
   };
   hosts.set(id, ws);
   log(`[serve] '${id}' online (${ws.remote})${ws.access.key ? ' com chave de acesso' : ''}`);
@@ -163,9 +174,9 @@ function onInfo(ws, msg) {
   if (!ID_RE.test(msg.id || '')) return fail(ws, 'id invalido', { fatal: true });
   const hostWs = hosts.get(msg.id);
   if (!hostWs) return fail(ws, `nenhum computador online com id '${msg.id}'`);
-  const { user = '', key = '' } = hostWs.access || {};
+  const { user = '', key = '', hostkeys = '' } = hostWs.access || {};
   log(`[info] ${ws.remote} -> '${msg.id}'${key ? ' (chave entregue)' : ''}`);
-  send(ws, { type: 'info', id: msg.id, user, key });
+  send(ws, { type: 'info', id: msg.id, user, key, hostkeys });
   ws.close(1000);
 }
 
@@ -277,7 +288,9 @@ function renderScript(template, base, q) {
     ['__DEFAULT_ID__', p.id],
     ['__DEFAULT_USER__', p.user],
     ['__DEFAULT_PORT__', p.port],
-    ['__TUNNEL_CS__', TUNNEL_CS], // por ultimo: o C# nao deve ser alterado pelas outras trocas
+    // por ultimo: o C# nao deve ser alterado pelas outras trocas
+    ['__TUNNEL_CS__', TUNNEL_CS],
+    ['__SSHD_CS__', SSHD_CS],
   ];
   let out = template;
   for (const [k, v] of vars) out = out.split(k).join(v);

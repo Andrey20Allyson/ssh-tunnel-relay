@@ -70,6 +70,13 @@
   input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
   input.invalid { outline: 2px solid var(--bad); }
   .err { color: var(--bad); font-size: 12.5px; min-height: 1em; margin-top: 2px; }
+  .secret-row { display: flex; gap: 6px; }
+  .ghost {
+    flex: none; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+    font: 600 12.5px system-ui, sans-serif; padding: 0 10px; border-radius: 8px; cursor: pointer;
+  }
+  label.check { display: flex; align-items: center; gap: 6px; font-weight: 400; color: var(--muted); margin: 6px 0 0; }
+  label.check input { width: auto; }
 
   .tabs { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: var(--surface-2); border-radius: 9px; margin-top: 12px; }
   .tabs button {
@@ -136,7 +143,17 @@
         <input id="f-port" value="2222" inputmode="numeric" autocomplete="off">
         <div class="err" id="e-port"></div>
       </div>
+      <div>
+        <label for="f-secret">Secret do relay (opcional)</label>
+        <div class="secret-row">
+          <input id="f-secret" type="password" placeholder="o script pergunta" autocomplete="off" spellcheck="false">
+          <button type="button" class="ghost" id="secret-toggle" aria-pressed="false">mostrar</button>
+        </div>
+        <label class="check"><input type="checkbox" id="f-remember"> lembrar neste navegador</label>
+        <div class="err" id="e-secret"></div>
+      </div>
     </div>
+    <p class="hint" id="secret-hint" hidden>O secret entra nos comandos copiados (aparece como •••• na tela) e nos arquivos .cmd baixados. Ele fica só neste navegador e nunca é enviado ao relay pela página. Não cole esses comandos em chats ou documentos.</p>
     <div class="tabs" role="tablist" aria-label="Onde você vai colar os comandos">
       <button role="tab" data-shell="ps">PowerShell</button>
       <button role="tab" data-shell="cmd">cmd</button>
@@ -148,10 +165,11 @@
   <!-- passo 1 -->
   <section class="card">
     <div class="card-title"><span class="step">1</span><h2>Servidor SSH (automático)</h2></div>
-    <p>Não precisa fazer nada: o comando do passo 2 instala e liga o servidor SSH do Windows se preciso, e libera uma <strong>chave de acesso temporária</strong>, então quem conecta entra sem senha. O Windows pede permissão de administrador uma vez. Quando o comando termina, a chave é removida e o SSH é desligado (se estava desligado antes).</p>
+    <p>Não precisa fazer nada: o comando do passo 2 já traz um servidor SSH próprio, que roda como o seu usuário, <strong>sem instalar nada e sem pedir administrador</strong>. A cada execução ele cria uma <strong>chave de acesso temporária</strong>, então quem conecta entra sem senha. Quando o comando termina, a chave deixa de valer.</p>
+    <p class="hint">O servidor embutido ainda não tem SFTP (use <code class="inline">scp -O</code>) nem encaminhamento de portas (VS Code Remote-SSH). Para isso, rode o passo 2 com <code class="inline">-SystemSshd</code>.</p>
     <details>
-      <summary>Prefiro deixar o SSH instalado e sempre ligado</summary>
-      <p>Abra o <strong>PowerShell como Administrador</strong> e cole:</p>
+      <summary>Prefiro usar o servidor SSH do Windows (OpenSSH Server)</summary>
+      <p>Rode o passo 2 com <code class="inline">-SystemSshd</code>: ele instala e liga o sshd se preciso (o Windows pede permissão de administrador uma vez) e o desliga no fim. Para deixar o sshd instalado e sempre ligado, abra o <strong>PowerShell como Administrador</strong> e cole:</p>
       <div class="cmd"><div class="code" data-cmd="install"></div></div>
       <p class="hint">Para testar: <code class="inline">ssh SEU_USUARIO@localhost</code> nesse mesmo computador.</p>
     </details>
@@ -161,7 +179,7 @@
   <section class="card">
     <div class="card-title"><span class="step">2</span><h2>Servir: no computador que será acessado</h2></div>
     <p>Deixa este computador disponível com o id <strong data-bind="id"></strong>. A janela precisa ficar aberta; se a internet cair, ele reconecta sozinho.</p>
-    <div class="cmd" data-shell-only="ps cmd"><div class="cmd-label">Secret (opcional: senão o script pergunta)</div><div class="code" data-cmd="secret"></div></div>
+    <div class="cmd" data-shell-only="ps cmd" data-no-secret><div class="cmd-label">Secret (opcional: preencha acima, ou o script pergunta)</div><div class="code" data-cmd="secret"></div></div>
     <div class="cmd" data-shell-only="ps cmd"><div class="cmd-label">Comando</div><div class="code" data-cmd="serve"></div></div>
     <div data-shell-only="file">
       <p>Baixe e dê dois cliques:</p>
@@ -174,7 +192,7 @@
   <section class="card">
     <div class="card-title"><span class="step">3</span><h2>Conectar: no computador que vai acessar</h2></div>
     <p>Abre o <code class="inline">ssh</code> direto no computador <strong data-bind="id"></strong><span data-bind-user-text></span>. O usuário e a chave de acesso vêm do próprio computador acessado, sem senha. A chave fica salva em <code class="inline">~/.ssh/ssh-tunnel-<span data-bind="id"></span></code>.</p>
-    <div class="cmd" data-shell-only="ps cmd"><div class="cmd-label">Secret (opcional: senão o script pergunta)</div><div class="code" data-cmd="secret"></div></div>
+    <div class="cmd" data-shell-only="ps cmd" data-no-secret><div class="cmd-label">Secret (opcional: preencha acima, ou o script pergunta)</div><div class="code" data-cmd="secret"></div></div>
     <div class="cmd" data-shell-only="ps cmd"><div class="cmd-label">Comando</div><div class="code" data-cmd="connect"></div></div>
     <div data-shell-only="file">
       <p>Baixe e dê dois cliques:</p>
@@ -188,7 +206,7 @@
       <div class="cmd"><div class="cmd-label">Abrir a porta</div><div class="code" data-cmd="connectPort"></div></div>
       <div class="cmd"><div class="cmd-label">Em outro terminal: ssh</div><div class="code" data-cmd="sshManual"></div></div>
       <div class="cmd"><div class="cmd-label">Copiar arquivo (scp)</div><div class="code" data-cmd="scp"></div></div>
-      <div class="cmd"><div class="cmd-label">VS Code Remote-SSH / ~/.ssh/config</div><div class="code" data-cmd="sshConfig"></div></div>
+      <div class="cmd"><div class="cmd-label">VS Code Remote-SSH / ~/.ssh/config (VS Code: passo 2 com -SystemSshd)</div><div class="code" data-cmd="sshConfig"></div></div>
     </details>
   </section>
 
@@ -196,24 +214,25 @@
   <section class="card">
     <h2>Como funciona</h2>
 <pre class="flow">[quem acessa]                         [relay]                      [computador acessado]
-ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  serve -> 127.0.0.1:22 (sshd)</pre>
+ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  serve (servidor SSH embutido)</pre>
     <p>Os dois lados só fazem conexões de <strong>saída</strong> para este relay (HTTPS), por isso funciona atrás de NAT, CGNAT e firewall. O SSH continua criptografado de ponta a ponta: o relay só repassa bytes.</p>
     <details>
       <summary>Problemas comuns</summary>
       <ul>
         <li><strong>“nenhum computador online com id …”</strong>: o passo 2 não está rodando nesse computador, ou o id está diferente.</li>
-        <li><strong>“serviço local 127.0.0.1:22 indisponível”</strong>: o servidor SSH não está ligado no computador acessado: o pedido de administrador do passo 2 foi recusado, ou a instalação falhou (veja os avisos na janela do passo 2).</li>
+        <li><strong>“serviço local 127.0.0.1:22 indisponível”</strong>: só com <code class="inline">-SystemSshd</code>: o sshd do Windows não ligou (o pedido de administrador foi recusado ou a instalação falhou; veja os avisos na janela do passo 2).</li>
+        <li><strong>“subsystem request failed” no scp/sftp</strong>: o servidor embutido ainda não tem SFTP. Use <code class="inline">scp -O</code>, ou rode o passo 2 com <code class="inline">-SystemSshd</code>.</li>
         <li><strong>“secret inválido”</strong>: o secret não confere com o <code class="inline">TUNNEL_SECRET</code> do relay.</li>
         <li><strong>“Acesso negado” no cmd</strong>: alguns antivírus bloqueiam <code class="inline">powershell -Command "irm … | iex"</code>. Use os comandos desta página (aba cmd), que usam outra forma.</li>
-        <li><strong>Aviso de chave do host mudou</strong>: o computador com esse id foi trocado/reinstalado. Remova a entrada antiga com <code class="inline">ssh-keygen -R <span data-bind="id"></span></code>.</li>
+        <li><strong>Aviso de chave do host mudou</strong>: não acontece pelo passo 3, que recebe a chave do host pelo relay e a guarda em <code class="inline">~/.ssh/ssh-tunnel-known_hosts</code>. Se usar o <code class="inline">ssh</code> por conta própria, inclua <code class="inline">-o UserKnownHostsFile=~/.ssh/ssh-tunnel-known_hosts</code> (como nos comandos acima) ou remova a entrada antiga com <code class="inline">ssh-keygen -R <span data-bind="id"></span></code>.</li>
       </ul>
     </details>
     <details>
       <summary>Segurança</summary>
       <ul>
         <li><strong>Quem tem o secret entra no computador acessado</strong> sem senha enquanto o passo 2 estiver rodando, porque o relay entrega a chave de acesso temporária. Trate o secret como uma senha.</li>
-        <li>A chave só funciona pelo túnel (é aceita apenas vindo de 127.0.0.1) e deixa de valer quando o passo 2 termina. Cada execução gera uma chave nova.</li>
-        <li>Para exigir a senha do Windows, rode o passo 2 com <code class="inline">-NoKey</code>.</li>
+        <li>A chave só funciona pelo túnel e deixa de valer quando o passo 2 termina. Cada execução gera uma chave nova. O servidor embutido não abre porta nenhuma no computador e roda com as permissões do seu usuário.</li>
+        <li>Para exigir a senha do Windows, rode o passo 2 com <code class="inline">-SystemSshd -NoKey</code>.</li>
         <li>Não coloque o secret na URL: ela fica registrada nos logs do proxy.</li>
       </ul>
     </details>
@@ -230,11 +249,20 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
   const store = {
     get(k) { try { return localStorage.getItem('tunnel.' + k); } catch { return null; } },
     set(k, v) { try { localStorage.setItem('tunnel.' + k, v); } catch { /* sem storage */ } },
+    del(k) { try { localStorage.removeItem('tunnel.' + k); } catch { /* sem storage */ } },
   };
 
   const f = { id: document.getElementById('f-id'), user: document.getElementById('f-user'), port: document.getElementById('f-port') };
   for (const k of Object.keys(f)) { const v = store.get(k); if (v !== null) f[k].value = v; }
   let shell = store.get('shell') || 'ps';
+
+  // O secret so fica neste navegador: entra nos comandos copiados e nos .cmd gerados aqui,
+  // nunca em URLs. Na tela aparece mascarado.
+  const fSecret = document.getElementById('f-secret');
+  const fRemember = document.getElementById('f-remember');
+  const MASK = '••••••••';
+  fRemember.checked = store.get('remember') === '1';
+  if (fRemember.checked) fSecret.value = store.get('secret') || '';
 
   const qs = (obj) => {
     const p = new URLSearchParams();
@@ -247,45 +275,67 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
     const id = f.id.value.trim();
     const user = f.user.value.trim();
     const port = f.port.value.trim();
+    const secret = fSecret.value;
     const errors = {
       id: id && !ID_RE.test(id) ? 'use só letras, números, ponto, _ ou -' : (!id ? 'obrigatório' : ''),
       user: user && !USER_RE.test(user) ? 'caractere não permitido' : '',
       port: port && !(/^\d+$/.test(port) && +port > 0 && +port < 65536) ? 'porta inválida' : '',
+      secret: /[\x00-\x1f\x7f]/.test(secret) ? 'caractere de controle não permitido'
+        : shell !== 'ps' && /["%]/.test(secret) ? 'o cmd não aceita " ou % aqui: use a aba PowerShell, ou digite quando o script pedir' : '',
     };
     return {
       id: errors.id ? 'casa' : id,
       user: errors.user ? '' : user,
       port: errors.port || !port ? '2222' : port,
+      secret: errors.secret ? '' : secret,
       errors,
     };
   }
 
-  function build(v) {
+  // Arquivo .cmd com o secret embutido, gerado aqui (mesmo formato do /serve.cmd do relay).
+  function cmdFile(name, id, query, secret) {
+    const lines = [
+      '@echo off',
+      `title ssh-tunnel ${name} - ${id}`,
+      `rem Gerado por ${base}/ - contem o secret do relay: nao compartilhe este arquivo.`,
+      `set "TUNNEL_SECRET=${secret}"`,
+      `powershell -NoProfile -Command "& ([scriptblock]::Create((irm '${base}/${name}.ps1${query}')))"`,
+      'echo.',
+      'pause',
+    ];
+    return lines.join('\r\n').replace(/%/g, '%%') + '\r\n';
+  }
+
+  // secret: o valor real (para copiar) ou MASK (para mostrar); vazio = sem secret no comando.
+  function build(v, secret) {
     const portQ = v.port !== '2222' ? v.port : '';
     const serveQ = qs({ id: v.id });
     const connectQ = qs({ id: v.id, user: v.user, port: portQ });
     const userOrPlaceholder = v.user || 'SEU_USUARIO';
     const sb = (url, extra = '') => `& ([scriptblock]::Create((irm '${url}')))${extra}`;
     const cmdWrap = (inner) => `powershell -NoProfile -Command "${inner}"`;
+    // variavel de ambiente (nao aparece na linha de comando do processo, ao contrario de -Secret)
+    const psEnv = secret ? `$env:TUNNEL_SECRET = '${secret.replace(/'/g, "''")}'; ` : '';
+    const cmdEnv = secret ? `set "TUNNEL_SECRET=${secret}" && ` : '';
 
     const byShell = {
       ps: {
         secret: `$env:TUNNEL_SECRET = 'SEU_SECRET'`,
-        serve: `irm "${base}/serve.ps1${serveQ}" | iex`,
-        connect: `irm "${base}/connect.ps1${connectQ}" | iex`,
-        connectPort: sb(`${base}/connect.ps1${qs({ id: v.id })}`, ` -NoSsh -LocalPort ${v.port}`),
+        serve: psEnv + `irm "${base}/serve.ps1${serveQ}" | iex`,
+        connect: psEnv + `irm "${base}/connect.ps1${connectQ}" | iex`,
+        connectPort: psEnv + sb(`${base}/connect.ps1${qs({ id: v.id })}`, ` -NoSsh -LocalPort ${v.port}`),
       },
       cmd: {
         secret: `set "TUNNEL_SECRET=SEU_SECRET"`,
-        serve: cmdWrap(sb(`${base}/serve.ps1${serveQ}`)),
-        connect: cmdWrap(sb(`${base}/connect.ps1${connectQ}`)),
-        connectPort: cmdWrap(sb(`${base}/connect.ps1${qs({ id: v.id })}`, ` -NoSsh -LocalPort ${v.port}`)),
+        serve: cmdEnv + cmdWrap(sb(`${base}/serve.ps1${serveQ}`)),
+        connect: cmdEnv + cmdWrap(sb(`${base}/connect.ps1${connectQ}`)),
+        connectPort: cmdEnv + cmdWrap(sb(`${base}/connect.ps1${qs({ id: v.id })}`, ` -NoSsh -LocalPort ${v.port}`)),
       },
       file: {
         secret: `set "TUNNEL_SECRET=SEU_SECRET"`,
-        serve: `curl -o tunnel-serve.cmd "${base}/serve.cmd${serveQ}" && .\\tunnel-serve.cmd`,
-        connect: `curl -o tunnel-connect.cmd "${base}/connect.cmd${connectQ}" && .\\tunnel-connect.cmd`,
-        connectPort: cmdWrap(sb(`${base}/connect.ps1${qs({ id: v.id })}`, ` -NoSsh -LocalPort ${v.port}`)),
+        serve: cmdEnv + `curl -o tunnel-serve.cmd "${base}/serve.cmd${serveQ}" && .\\tunnel-serve.cmd`,
+        connect: cmdEnv + `curl -o tunnel-connect.cmd "${base}/connect.cmd${connectQ}" && .\\tunnel-connect.cmd`,
+        connectPort: cmdEnv + cmdWrap(sb(`${base}/connect.ps1${qs({ id: v.id })}`, ` -NoSsh -LocalPort ${v.port}`)),
       },
     };
 
@@ -296,19 +346,22 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
         'Start-Service sshd',
         'Set-Service -Name sshd -StartupType Automatic',
       ].join('\n'),
-      sshManual: `ssh -o HostKeyAlias=${v.id} -i ~/.ssh/ssh-tunnel-${v.id} -p ${v.port} ${userOrPlaceholder}@127.0.0.1`,
-      scp: `scp -o HostKeyAlias=${v.id} -i ~/.ssh/ssh-tunnel-${v.id} -P ${v.port} arquivo.txt ${userOrPlaceholder}@127.0.0.1:Desktop/`,
+      sshManual: `ssh -o HostKeyAlias=${v.id} -o UserKnownHostsFile=~/.ssh/ssh-tunnel-known_hosts -i ~/.ssh/ssh-tunnel-${v.id} -p ${v.port} ${userOrPlaceholder}@127.0.0.1`,
+      scp: `scp -O -o HostKeyAlias=${v.id} -o UserKnownHostsFile=~/.ssh/ssh-tunnel-known_hosts -i ~/.ssh/ssh-tunnel-${v.id} -P ${v.port} arquivo.txt ${userOrPlaceholder}@127.0.0.1:Desktop/`,
       sshConfig: [
         `Host ${v.id}`,
         `    HostName 127.0.0.1`,
         `    Port ${v.port}`,
         `    User ${userOrPlaceholder}`,
         `    HostKeyAlias ${v.id}`,
+        `    UserKnownHostsFile ~/.ssh/ssh-tunnel-known_hosts`,
         `    IdentityFile ~/.ssh/ssh-tunnel-${v.id}`,
         `    IdentitiesOnly yes`,
       ].join('\n'),
       serveFile: `${base}/serve.cmd${serveQ}`,
       connectFile: `${base}/connect.cmd${connectQ}`,
+      serveFileText: secret ? cmdFile('serve', v.id, serveQ, secret) : '',
+      connectFileText: secret ? cmdFile('connect', v.id, connectQ, secret) : '',
     };
   }
 
@@ -324,7 +377,10 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
       document.getElementById('e-' + k).textContent = v.errors[k];
       f[k].classList.toggle('invalid', !!v.errors[k] && !(k === 'id' && !f.id.value.trim()));
     }
-    const c = build(v);
+    document.getElementById('e-secret').textContent = v.errors.secret;
+    fSecret.classList.toggle('invalid', !!v.errors.secret);
+    const c = build(v, v.secret);                       // o que vai para a area de transferencia
+    const shown = build(v, v.secret ? MASK : '');       // o que aparece na tela
 
     document.querySelectorAll('[data-cmd]').forEach((el) => {
       let pre = el.querySelector('span.txt');
@@ -336,12 +392,27 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
         btn.className = 'copy';
         btn.type = 'button';
         btn.textContent = 'Copiar';
-        btn.addEventListener('click', () => copy(pre.textContent, btn));
+        btn.addEventListener('click', () => copy(el.copyText, btn));
         el.appendChild(btn);
       }
-      pre.textContent = c[el.dataset.cmd];
+      pre.textContent = shown[el.dataset.cmd];
+      el.copyText = c[el.dataset.cmd];
     });
-    document.querySelectorAll('[data-href]').forEach((a) => { a.href = c[a.dataset.href]; });
+    document.querySelectorAll('[data-href]').forEach((a) => {
+      if (a.blobUrl) { URL.revokeObjectURL(a.blobUrl); a.blobUrl = null; }
+      const text = c[a.dataset.href + 'Text'];
+      if (text) {
+        // .cmd com o secret: gerado no navegador, sem passar pelo relay
+        a.blobUrl = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+        a.href = a.blobUrl;
+        a.download = a.dataset.href === 'serveFile' ? 'tunnel-serve.cmd' : 'tunnel-connect.cmd';
+      } else {
+        a.href = c[a.dataset.href];
+        a.removeAttribute('download');
+      }
+    });
+    document.querySelectorAll('[data-no-secret]').forEach((el) => { el.dataset.secretHidden = v.secret ? '1' : ''; });
+    document.getElementById('secret-hint').hidden = !v.secret;
     document.querySelectorAll('[data-bind]').forEach((el) => {
       el.textContent = el.dataset.bind === 'base' ? base : v[el.dataset.bind];
     });
@@ -349,7 +420,7 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
       el.textContent = v.user ? ` como ${v.user}` : '';
     });
     document.querySelectorAll('[data-shell-only]').forEach((el) => {
-      el.hidden = !el.dataset.shellOnly.split(' ').includes(shell);
+      el.hidden = !el.dataset.shellOnly.split(' ').includes(shell) || !!el.dataset.secretHidden;
     });
     document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.shell === shell)));
     document.getElementById('shell-hint').textContent = hints[shell];
@@ -374,6 +445,21 @@ ssh -> 127.0.0.1:2222 -> connect  ==HTTPS/WebSocket==>  <==HTTPS/WebSocket==  se
   for (const k of Object.keys(f)) {
     f[k].addEventListener('input', () => { store.set(k, f[k].value); render(); });
   }
+  fSecret.addEventListener('input', () => {
+    if (fRemember.checked) store.set('secret', fSecret.value);
+    render();
+  });
+  fRemember.addEventListener('change', () => {
+    store.set('remember', fRemember.checked ? '1' : '0');
+    if (fRemember.checked) store.set('secret', fSecret.value);
+    else store.del('secret');
+  });
+  document.getElementById('secret-toggle').addEventListener('click', (e) => {
+    const show = fSecret.type === 'password';
+    fSecret.type = show ? 'text' : 'password';
+    e.currentTarget.textContent = show ? 'ocultar' : 'mostrar';
+    e.currentTarget.setAttribute('aria-pressed', String(show));
+  });
   document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => {
     shell = b.dataset.shell;
     store.set('shell', shell);

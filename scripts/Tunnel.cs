@@ -153,18 +153,22 @@ namespace SshTunnel
 
         // user/key (opcionais): usuario do Windows e chave privada temporaria que o relay
         // entrega para quem conecta (role "info"), para o ssh entrar sem pedir senha.
+        // hostKeys (opcional): chaves publicas do host SSH ("tipo base64" por linha), entregues
+        // junto para quem conecta conferir o host sem perguntar nem acusar "chave mudou".
+        // service (opcional): servico embutido (ex.: SshServer.Handler) que recebe cada sessao
+        // como Stream; quando informado, targetHost/targetPort sao ignorados.
         public static Task Serve(string wsUrl, string id, string secret, string targetHost, int targetPort,
-                                 string user, string key)
+                                 string user, string key, string hostKeys, Func<Stream, Action<string>, Task> service)
         {
             cts = new CancellationTokenSource();
             string hello = "{\"role\":\"serve\",\"id\":" + J(id) + ",\"secret\":" + J(secret) +
-                           ",\"user\":" + J(user) + ",\"key\":" + J(key) + "}";
+                           ",\"user\":" + J(user) + ",\"key\":" + J(key) + ",\"hostkeys\":" + J(hostKeys) + "}";
             return Task.Run(async () =>
             {
                 while (!cts.IsCancellationRequested)
                 {
                     bool fatal = false;
-                    try { fatal = await ServeOnce(wsUrl, id, hello, targetHost, targetPort); }
+                    try { fatal = await ServeOnce(wsUrl, id, hello, targetHost, targetPort, service); }
                     catch (Exception e)
                     {
                         if (!cts.IsCancellationRequested) Log("falha na conexao com o relay: " + Msg(e));
@@ -177,7 +181,8 @@ namespace SshTunnel
         }
 
         // Retorna true se o erro for definitivo (ex.: secret errado) e nao vale a pena reconectar.
-        static async Task<bool> ServeOnce(string wsUrl, string id, string hello, string targetHost, int targetPort)
+        static async Task<bool> ServeOnce(string wsUrl, string id, string hello, string targetHost, int targetPort,
+                                          Func<Stream, Action<string>, Task> service)
         {
             ClientWebSocket ws = await Open(wsUrl, hello);
             var gate = new SemaphoreSlim(1, 1);
@@ -189,9 +194,12 @@ namespace SshTunnel
                     if (msg == null) { Log("relay fechou a conexao"); return false; }
                     string type = Field(msg, "type");
                     if (type == "ready")
-                        Log("ONLINE como '" + id + "' -> " + targetHost + ":" + targetPort + " (aguardando conexoes)");
+                        Log("ONLINE como '" + id + "' -> " + (service != null ? "ssh embutido" : targetHost + ":" + targetPort) +
+                            " (aguardando conexoes)");
                     else if (type == "fatal") { Log("ERRO: " + Field(msg, "message")); return true; }
                     else if (type == "error") Log("relay: " + Field(msg, "message"));
+                    else if (type == "open" && service != null)
+                        Forget(HandleServiceSession(wsUrl, Field(msg, "session"), service));
                     else if (type == "open")
                         Forget(HandleSession(wsUrl, Field(msg, "session"), targetHost, targetPort, ws, gate));
                 }
@@ -237,10 +245,79 @@ namespace SshTunnel
             }
         }
 
+        // Sessao atendida pelo servico embutido: o websocket vira um Stream, sem TCP no meio.
+        static async Task HandleServiceSession(string wsUrl, string sid, Func<Stream, Action<string>, Task> service)
+        {
+            ClientWebSocket ws = null;
+            try
+            {
+                ws = await Open(wsUrl, "{\"role\":\"accept\",\"session\":" + J(sid) + "}");
+                Log("sessao " + Short(sid) + " aberta");
+                await service(new WebSocketStream(ws), m => Log("sessao " + Short(sid) + " " + m));
+            }
+            catch (Exception e) { Log("sessao " + Short(sid) + " erro: " + Msg(e)); }
+            finally
+            {
+                Close(ws);
+                Log("sessao " + Short(sid) + " encerrada");
+            }
+        }
+
+        // Bytes binarios de um websocket como Stream (uma leitura e uma escrita por vez).
+        sealed class WebSocketStream : Stream
+        {
+            readonly WebSocket ws;
+            readonly byte[] buf = new byte[BufferSize];
+            int pos, len;
+            bool eof;
+
+            public WebSocketStream(WebSocket ws) { this.ws = ws; }
+
+            public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+            {
+                while (pos >= len)
+                {
+                    if (eof) return 0;
+                    WebSocketReceiveResult r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), cts.Token);
+                    if (r.MessageType == WebSocketMessageType.Close) { eof = true; return 0; }
+                    pos = 0;
+                    len = r.MessageType == WebSocketMessageType.Binary ? r.Count : 0;
+                }
+                int n = Math.Min(count, len - pos);
+                Buffer.BlockCopy(buf, pos, buffer, offset, n);
+                pos += n;
+                return n;
+            }
+
+            public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken token)
+            {
+                return ws.SendAsync(new ArraySegment<byte>(buffer, offset, count), WebSocketMessageType.Binary, true, cts.Token);
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                return ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                WriteAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+            }
+
+            public override bool CanRead { get { return true; } }
+            public override bool CanWrite { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override void Flush() { }
+            public override long Length { get { throw new NotSupportedException(); } }
+            public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+        }
+
         // ------------------------------------------------------------ CONNECT (quem acessa)
 
-        // Pergunta ao relay o usuario e a chave de acesso publicados pelo serve.
-        // Retorna { usuario, chave } (vazios se o serve nao publicou); lanca excecao com a mensagem do relay.
+        // Pergunta ao relay o usuario, a chave de acesso e as chaves do host publicados pelo serve.
+        // Retorna { usuario, chave, chaves do host } (vazios se o serve nao publicou); lanca excecao com a mensagem do relay.
         public static string[] GetInfo(string wsUrl, string id, string secret)
         {
             return Task.Run(async () =>
@@ -252,7 +329,7 @@ namespace SshTunnel
                     string msg = await ReceiveText(ws);
                     if (msg == null) throw new Exception("relay fechou a conexao");
                     if (Field(msg, "type") != "info") throw new Exception(Field(msg, "message") ?? "resposta invalida do relay");
-                    return new string[] { Field(msg, "user") ?? "", Field(msg, "key") ?? "" };
+                    return new string[] { Field(msg, "user") ?? "", Field(msg, "key") ?? "", Field(msg, "hostkeys") ?? "" };
                 }
                 finally { Close(ws); }
             }).GetAwaiter().GetResult();

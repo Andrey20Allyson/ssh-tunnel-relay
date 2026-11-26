@@ -6,6 +6,8 @@
 # Abre uma porta local (padrao 2222) que leva ao computador remoto e ja abre o ssh.
 # O usuario e a chave de acesso temporaria vem do proprio computador remoto (pelo relay),
 # entao normalmente nao e preciso senha. A chave fica em ~/.ssh/ssh-tunnel-<id>.
+# As chaves do host tambem vem pelo relay e ficam em ~/.ssh/ssh-tunnel-known_hosts (separado
+# do known_hosts normal), entao o ssh nao pergunta "yes/no" nem acusa "chave mudou".
 # Use -NoSsh para so deixar a porta aberta (ex.: para scp, VS Code Remote-SSH, etc).
 & {
     param(
@@ -53,7 +55,7 @@ __TUNNEL_CS__
         if ($cs.Trim() -eq ('__TUNNEL' + '_CS__')) { $cs = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Tunnel.cs') }
         Add-Type -TypeDefinition $cs -IgnoreWarnings
     }
-    if (-not [SshTunnel.Tunnel].GetMethod('GetInfo')) {
+    if ([SshTunnel.Tunnel].GetMethod('Serve').GetParameters().Count -lt 9) {
         throw 'Esta janela tem uma versao antiga do tunel carregada. Abra uma nova janela do PowerShell e rode o comando de novo.'
     }
 
@@ -77,12 +79,26 @@ __TUNNEL_CS__
         return $file
     }
 
+    # Troca as chaves do host deste id no known_hosts do tunel (as dos outros ids ficam).
+    function Save-HostKeys([string]$keys) {
+        $dir = Join-Path $HOME '.ssh'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $file = Join-Path $dir 'ssh-tunnel-known_hosts'
+        $lines = @()
+        if (Test-Path -LiteralPath $file) {
+            $lines = @([IO.File]::ReadAllLines($file) | Where-Object { $_ -and -not $_.StartsWith("$Id ") })
+        }
+        foreach ($k in ($keys -split "`n")) { if ($k.Trim()) { $lines += "$Id $($k.Trim())" } }
+        [IO.File]::WriteAllText($file, (($lines -join "`n") + "`n"), (New-Object Text.ASCIIEncoding))
+    }
+
     $task = [SshTunnel.Tunnel]::Connect($wsUrl, $Id, $Secret, $LocalPort)
     try {
         Show-TunnelLogs
 
-        # usuario e chave publicados pelo computador remoto
+        # usuario, chave e chaves do host publicados pelo computador remoto
         $keyFile = $null
+        $knownHosts = $false
         try {
             $info = [SshTunnel.Tunnel]::GetInfo($wsUrl, $Id, $Secret)
             if (-not $User) { $User = $info[0] }
@@ -91,6 +107,10 @@ __TUNNEL_CS__
                 catch { Write-Warning "Nao foi possivel salvar a chave de acesso ($($_.Exception.Message)); o ssh vai pedir senha." }
             }
             elseif ($info[0]) { Write-Host "'$Id' nao publicou chave de acesso: o ssh vai pedir a senha do Windows." }
+            if ($info.Count -gt 2 -and $info[2]) {
+                try { Save-HostKeys $info[2]; $knownHosts = $true }
+                catch { Write-Warning "Nao foi possivel salvar a chave do host ($($_.Exception.Message))." }
+            }
         }
         catch {
             $m = $_.Exception.GetBaseException().Message
@@ -101,9 +121,14 @@ __TUNNEL_CS__
         $u = if ($User) { $User } else { 'USUARIO' }
         $keyArgs = @()
         $keyText = ''
+        if ($knownHosts) {
+            # ~ evita problemas com espacos no caminho; o ssh do Windows expande para a pasta do usuario
+            $keyArgs += @('-o', 'UserKnownHostsFile=~/.ssh/ssh-tunnel-known_hosts', '-o', 'StrictHostKeyChecking=yes')
+            $keyText += ' -o UserKnownHostsFile=~/.ssh/ssh-tunnel-known_hosts'
+        }
         if ($keyFile) {
-            $keyArgs = @('-i', $keyFile, '-o', 'IdentitiesOnly=yes')
-            $keyText = " -i `"$keyFile`""
+            $keyArgs += @('-i', $keyFile, '-o', 'IdentitiesOnly=yes')
+            $keyText += " -i `"$keyFile`""
         }
 
         if (-not $NoSsh) {

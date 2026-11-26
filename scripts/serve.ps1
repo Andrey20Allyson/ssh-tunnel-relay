@@ -1,15 +1,22 @@
-# serve.ps1 - deixa ESTE computador acessivel pelo relay (padrao: SSH na porta 22).
+# serve.ps1 - deixa ESTE computador acessivel por SSH pelo relay.
 #
 #   irm "https://SEU-RELAY/serve.ps1?id=casa" | iex
-#   & ([scriptblock]::Create((irm https://SEU-RELAY/serve.ps1))) -Id casa -TargetPort 22 [-NoKey]
+#   & ([scriptblock]::Create((irm https://SEU-RELAY/serve.ps1))) -Id casa [-Shell cmd.exe]
+#   & ([scriptblock]::Create((irm https://SEU-RELAY/serve.ps1))) -Id casa -SystemSshd [-NoKey]
+#   & ([scriptblock]::Create((irm https://SEU-RELAY/serve.ps1))) -Id casa -TargetPort 3389
 #
 # O secret e pedido na tela, ou lido de $env:TUNNEL_SECRET.
 #
-# Com SSH local (padrao), enquanto este comando roda:
+# Padrao: servidor SSH embutido (SshServer.cs), rodando como este usuario, sem instalar nada
+# e sem pedir administrador. Uma chave de acesso temporaria e criada a cada execucao e
+# entregue pelo relay a quem conectar com o secret, entao o ssh entra sem senha.
+#
+# -SystemSshd: usa o sshd do Windows (OpenSSH Server) em 127.0.0.1:22. Enquanto o comando roda:
 #   - o sshd e instalado/ligado se preciso (e desligado no fim, se foi ligado aqui);
-#   - uma chave SSH temporaria e autorizada para este usuario e entregue pelo relay a quem
-#     conectar com o secret, entao o ssh entra sem senha. A chave e removida no fim.
-#     Use -NoKey para exigir a senha/chave do Windows como antes.
+#   - a chave temporaria e autorizada no sshd e removida no fim.
+#     Use -NoKey para exigir a senha/chave do Windows.
+#
+# -TargetHost/-TargetPort (diferente de 127.0.0.1:22): repassa outro servico TCP, sem SSH.
 & {
     param(
         [string]$Id = $env:TUNNEL_ID,
@@ -17,6 +24,8 @@
         [string]$Relay = $env:TUNNEL_RELAY,
         [string]$TargetHost = '127.0.0.1',
         [int]$TargetPort = 22,
+        [string]$Shell = 'powershell.exe',
+        [switch]$SystemSshd,
         [switch]$NoKey
     )
 
@@ -41,10 +50,12 @@
     $wsUrl = ($Relay -replace '^http', 'ws') + '/ws'
 
     $localSsh = $TargetPort -eq 22 -and $TargetHost -in @('127.0.0.1', 'localhost')
+    $embedded = $localSsh -and -not $SystemSshd
+    if ($embedded -and $NoKey) { Write-Warning '-NoKey so vale com -SystemSshd (o ssh embutido so aceita a chave de acesso).' }
     # usuario como o sshd do Windows espera: local -> "nome"; dominio -> "DOMINIO\nome"
     $sshUser = if ($env:USERDOMAIN -and $env:USERDOMAIN -ne $env:COMPUTERNAME) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
 
-    # ---- chave de acesso temporaria
+    # ---- chave de acesso temporaria (modo -SystemSshd)
     # Gera um par de chaves so para esta execucao. A publica e autorizada no sshd (aceita
     # apenas vindo de 127.0.0.1, ou seja, pelo tunel); a privada vai para o relay, que a
     # entrega a quem conectar com o secret.
@@ -74,7 +85,7 @@
         }
     }
 
-    # ---- processo auxiliar
+    # ---- processo auxiliar (modo -SystemSshd)
     # Um PowerShell oculto (elevado se precisar: um pedido do UAC) que:
     #   1. instala/liga o sshd, se pedido;
     #   2. autoriza a chave temporaria;
@@ -213,8 +224,26 @@ __TUNNEL_CS__
         if ($cs.Trim() -eq ('__TUNNEL' + '_CS__')) { $cs = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Tunnel.cs') }
         Add-Type -TypeDefinition $cs -IgnoreWarnings
     }
-    if (-not [SshTunnel.Tunnel].GetMethod('GetInfo')) {
+    if ([SshTunnel.Tunnel].GetMethod('Serve').GetParameters().Count -lt 9) {
         throw 'Esta janela tem uma versao antiga do tunel carregada. Abra uma nova janela do PowerShell e rode o comando de novo.'
+    }
+    if ($embedded -and -not ('SshTunnel.SshServer' -as [type])) {
+        $cs = @'
+__SSHD_CS__
+'@
+        if ($cs.Trim() -eq ('__SSHD' + '_CS__')) { $cs = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'SshServer.cs') }
+        Add-Type -TypeDefinition $cs -IgnoreWarnings
+    }
+
+    # Chaves publicas do sshd do Windows ("tipo base64" por linha), para quem conecta conferir o host.
+    # Pergunta ao proprio sshd (ssh-keyscan): os arquivos .pub so podem ser lidos por administradores.
+    function Get-SshdHostKeys {
+        if (-not (Get-Command ssh-keyscan -ErrorAction SilentlyContinue)) { return '' }
+        $lines = foreach ($l in @(& ssh-keyscan -T 5 -p $TargetPort $TargetHost 2>$null)) {
+            $p = "$l".Trim() -split '\s+'
+            if ($p.Count -ge 3 -and -not $p[0].StartsWith('#')) { "$($p[1]) $($p[2])" }
+        }
+        return (@($lines) -join "`n")
     }
 
     function Show-TunnelLogs {
@@ -225,7 +254,9 @@ __TUNNEL_CS__
     Write-Host ''
     Write-Host "  Relay   : $Relay"
     Write-Host "  Id      : $Id"
-    Write-Host "  Destino : ${TargetHost}:$TargetPort"
+    if ($embedded) { Write-Host "  Destino : ssh embutido (usuario $sshUser, shell $Shell)" }
+    elseif ($localSsh) { Write-Host "  Destino : sshd do Windows (${TargetHost}:$TargetPort)" }
+    else { Write-Host "  Destino : ${TargetHost}:$TargetPort" }
     Write-Host ''
     $connectQuery = "id=$Id"
     Write-Host '  Para acessar a partir de outro computador:'
@@ -239,7 +270,20 @@ __TUNNEL_CS__
     $state = @{ StopEvent = $null; SshdStarted = $false; KeyOk = $false }
     try {
         $key = $null
-        if ($localSsh) {
+        $service = $null
+        $hostKeys = ''
+        if ($embedded) {
+            $hostKeyFile = Join-Path $env:LOCALAPPDATA 'ssh-tunnel\host_rsa.xml'
+            $sshd = New-Object SshTunnel.SshServer $hostKeyFile
+            $sshd.SetShell($Shell)
+            $key = @{ Private = $sshd.NewAccessKey() }
+            $service = $sshd.Handler
+            $hostKeys = $sshd.HostPublicKey
+            Write-Host "Acesso sem senha liberado para '$sshUser' enquanto este comando rodar." -ForegroundColor Green
+            Write-Host "Chave do host: $($sshd.Fingerprint)"
+            Write-Host ''
+        }
+        elseif ($localSsh) {
             $tag = [guid]::NewGuid().ToString('N')
             $svc = Get-Service sshd -ErrorAction SilentlyContinue
             $needSshd = -not $svc -or $svc.Status -ne 'Running'
@@ -253,6 +297,7 @@ __TUNNEL_CS__
             if ($needSshd -or $key) {
                 Start-ServeHelper $needSshd ($(if ($key) { $key.Line } else { '' })) $keyFile ($isAdmin -and [bool]$key) $tag
             }
+            $hostKeys = Get-SshdHostKeys
             if ($key -and $state.KeyOk) {
                 Write-Host "Acesso sem senha liberado para '$sshUser' enquanto este comando rodar." -ForegroundColor Green
             }
@@ -261,7 +306,7 @@ __TUNNEL_CS__
         }
 
         $task = [SshTunnel.Tunnel]::Serve($wsUrl, $Id, $Secret, $TargetHost, $TargetPort,
-            $sshUser, $(if ($key) { $key.Private } else { '' }))
+            $sshUser, $(if ($key) { $key.Private } else { '' }), $hostKeys, $service)
         while (-not $task.IsCompleted) {
             Show-TunnelLogs
             Start-Sleep -Milliseconds 300
